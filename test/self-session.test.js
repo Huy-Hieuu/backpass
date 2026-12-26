@@ -259,6 +259,32 @@ test("the exclusion survives the scan cache (a cached descriptor is still checke
   assert.equal(second.perHarness.pi.self, 1);
 });
 
+test("sessions backpass started through omp are dropped and counted as its own", async () => {
+  const ompDir = path.join(fakeHome, ".omp", "agent", "sessions", "-repo-demo");
+  const writeOmpSession = (id, text) => {
+    const file = writePiSession(ompDir, id, text);
+    const title = JSON.stringify({ type: "title", v: 1, title: "", pad: " ".repeat(200) });
+    const system = JSON.stringify({ type: "custom", customType: "committed-head", data: { systemPrompt: ["x"] } });
+    const [header, ...rest] = fs.readFileSync(file, "utf8").split("\n");
+    fs.writeFileSync(file, [title, header, system, ...rest].join("\n"));
+  };
+  writeOmpSession("omp-real", "Fix the flaky test.");
+  writeOmpSession("omp-analysis", analysisPrompt);
+  writeOmpSession("omp-synthesis", synthesisPrompt);
+  try {
+    const { transcripts, perHarness } = await discoverTranscripts({ repo, config: configFor() });
+    const omp = transcripts.filter((t) => t.label === "omp");
+    assert.deepEqual(
+      omp.map((t) => t.nativeId),
+      ["omp-real"],
+    );
+    assert.equal(perHarness.pi.omp.self, 2);
+    assert.equal(perHarness.pi.omp.matched, 1);
+  } finally {
+    fs.rmSync(path.join(fakeHome, ".omp"), { recursive: true });
+  }
+});
+
 test("OpenCode attachment openings followed by prompt quotes survive CLI scans and shipped probes", async (t) => {
   const { buildProbeProgram } = await import("../src/discovery/remote/bundle.js");
   const db = new DatabaseSync(path.join(fakeHome, ".local", "share", "opencode", "opencode.db"));

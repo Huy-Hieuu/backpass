@@ -4,6 +4,7 @@ import { UserError, warn } from "./logger.js";
 import { runCapture } from "./subprocess.js";
 import { prepareHarnessInvocation } from "./harness-invoke.js";
 import { readAcpxOutput } from "./acpx-output.js";
+import { applyFileBlocks, promptWithFileBlocks } from "./file-blocks.js";
 import * as piStore from "./discovery/adapters/pi.js";
 import { readJsonl } from "./discovery/adapters/shared.js";
 
@@ -446,6 +447,38 @@ async function verifyHarnessInvocation(invocation, cwd, { timeoutMs = VERIFY_CON
   }
 }
 
+/**
+ * Compare the model and effort a new session reports with the ones requested. Only omp
+ * needs it (`invocation.expected`): it starts on another model or level without an error.
+ */
+async function assertOverlayApplied({ expected, agent, acpxAgentArgs, sessionName, runOpts }) {
+  const shown = await run(["--format", "json", ...acpxAgentArgs, "sessions", "show", sessionName], runOpts);
+  if (endedAtTimeout(shown)) {
+    throw new AcpxError(`acpx ${agent} sessions show timed out`, { ...shown, timedOut: true });
+  }
+  let state = null;
+  try {
+    state = JSON.parse(shown.stdout).acpx;
+  } catch {
+    // Unreadable is unproven: both values stay unknown and the comparison below fails.
+  }
+  const model = state?.current_model_id ?? null;
+  const effort = state?.config_options?.find((option) => option.id === "thinking")?.currentValue ?? null;
+  const wrong = [];
+  // A bare id is fine as long as omp resolved it to that same id under some provider.
+  if (expected.model && model !== expected.model && !model?.endsWith(`/${expected.model}`)) {
+    wrong.push(`model=${expected.model} (session reports ${model ?? "nothing"})`);
+  }
+  if (expected.effort && effort !== expected.effort) {
+    wrong.push(`effort=${expected.effort} (session reports ${effort ?? "nothing"})`);
+  }
+  if (!wrong.length) return;
+  throw new UserError(
+    `${agent} did not apply ${wrong.join(" and ")}`,
+    `pick a model and effort that ${agent} supports, or pin a different agent`,
+  );
+}
+
 /** `acpx --version`, used to key the probe cache. Null when acpx is missing. */
 export async function acpxVersion({ timeoutMs = 10_000 } = {}) {
   const result = await run(["--version"], { timeoutMs });
@@ -460,18 +493,25 @@ export async function acpxVersion({ timeoutMs = 10_000 } = {}) {
  * real auth gate (ACP -32000); for claude it is not, which is why `src/agents.js`
  * checks `claude auth status` before ever calling this.
  *
+ * @param {{ agent: string, sessionName: string, cwd?: string, timeoutMs?: number, createTimeoutMs?: number }} options
  * @returns {Promise<{ verdict: "ok" | "unauthenticated" | "model-unavailable" | "unreachable" | "timeout" | "empty-output",
  *   detail: string, availableModels: string[], transient?: boolean }>}
  */
-export async function probeSession({
-  agent,
-  sessionName,
-  cwd = undefined,
-  timeoutMs = 20_000,
-  createTimeoutMs = timeoutMs,
-}) {
-  const acpxAgent = acpxAgentName(agent);
-  const created = await run([acpxAgent, "sessions", "new", "--name", sessionName], {
+export async function probeSession({ agent, ...options }) {
+  const invocation = prepareHarnessInvocation({ agent, probe: true });
+  try {
+    return await probeWith(invocationAgentArgs(invocation, agent), { agent, ...options });
+  } finally {
+    invocation.dispose();
+  }
+}
+
+/** @returns {ReturnType<typeof probeSession>} */
+async function probeWith(
+  acpxAgentArgs,
+  { agent, sessionName, cwd = undefined, timeoutMs = 20_000, createTimeoutMs = timeoutMs },
+) {
+  const created = await run([...acpxAgentArgs, "sessions", "new", "--name", sessionName], {
     timeoutMs: createTimeoutMs,
     cwd,
   });
@@ -494,7 +534,7 @@ export async function probeSession({
   }
 
   try {
-    const status = await run(["--format", "json", acpxAgent, "status", "-s", sessionName], { timeoutMs, cwd });
+    const status = await run(["--format", "json", ...acpxAgentArgs, "status", "-s", sessionName], { timeoutMs, cwd });
     let availableModels = [];
     if (status.code === 0) {
       try {
@@ -506,7 +546,7 @@ export async function probeSession({
     }
     return { verdict: "ok", detail: "", availableModels };
   } finally {
-    const closed = await run([acpxAgent, "sessions", "close", sessionName], { timeoutMs, cwd });
+    const closed = await run([...acpxAgentArgs, "sessions", "close", sessionName], { timeoutMs, cwd });
     if (closed.code !== 0) warn(`could not close acpx probe session ${sessionName}`);
   }
 }
@@ -551,9 +591,9 @@ export async function execOneShot({
   const startedAt = Date.now();
   try {
     await verifyHarnessInvocation(invocation, cwd, { timeoutMs: verifyTimeoutMs });
-    if (effort && invocation.setEffortKey) {
+    if (invocation.expected || (effort && invocation.setEffortKey)) {
       throw new UserError(
-        `${agent} cannot apply invocation-scoped effort=${effort} in an exec one-shot`,
+        `${agent} cannot apply invocation-scoped effort=${effort || "default"} in an exec one-shot`,
         "use a named session or omit the effort override",
       );
     }
@@ -666,6 +706,12 @@ export async function openSession({
     if (classifyAcpxFailure(created)) {
       throw new AcpxError(`acpx ${agent} session create failed: ${firstLine(created.stderr)}`, created);
     }
+    if (invocation.expected) {
+      throw new UserError(
+        `omp did not start with model=${model || "default"} effort=${effort || "default"}: ${firstLine(created.stderr) || `exit ${created.code}`}`,
+        "check the model and effort with: omp models, omp --help",
+      );
+    }
     const err = new AcpxError(
       `acpx ${agent} has no session support: ${firstLine(created.stderr) || `exit ${created.code}`}`,
       created,
@@ -695,6 +741,9 @@ export async function openSession({
   };
 
   try {
+    if (invocation.expected) {
+      await assertOverlayApplied({ expected: invocation.expected, agent, acpxAgentArgs, sessionName, runOpts });
+    }
     if (invocation.sessionMode) {
       const setMode = await run([...acpxAgentArgs, "-s", sessionName, "set-mode", invocation.sessionMode], runOpts);
       if (setMode.code !== 0) {
@@ -763,7 +812,7 @@ export async function openSession({
       "-s",
       sessionName,
       "--file",
-      promptFile,
+      invocation.fileBlocks ? promptWithFileBlocks(promptFile) : promptFile,
     ];
     const result = await run(args, { timeoutMs: (timeoutSeconds + 30) * 1000, cwd, env: invocation.env });
     if (endedAtTimeout(result)) {
@@ -778,6 +827,7 @@ export async function openSession({
       );
     }
     const reply = modelReply(result, acceptDeniedOutput, agent, "session prompt");
+    if (invocation.fileBlocks) reply.text = applyFileBlocks(reply.text, cwd);
 
     /** @type {Record<string, number> | null} */
     let usage = reply.usage;

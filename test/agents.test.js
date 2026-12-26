@@ -65,6 +65,14 @@ function resolverWith(
   { config = loadConfig(tmpRepo()), state = memoryState(), sleep = async () => {}, ...deps } = {},
 ) {
   const { probe, calls } = scriptedProbe(verdicts);
+  // The walk tests script upstream's rungs; the omp rung joins only when a test scripts it.
+  if (!Object.keys(verdicts).some((key) => key.startsWith("omp|"))) {
+    const withoutOmp = (ladder) => ladder.filter((rung) => !rung.agents.includes("omp"));
+    config = {
+      ...config,
+      ladders: { analysis: withoutOmp(config.ladders.analysis), synthesis: withoutOmp(config.ladders.synthesis) },
+    };
+  }
   const resolver = new AgentResolver(config, {
     state,
     probeCandidate: probe,
@@ -105,6 +113,7 @@ test("the ladders flatten model-outer, harness-inner, in the captain's order", (
   assert.deepEqual(
     flattenLadder(DEFAULT_LADDERS.analysis).map((c) => `${c.model}@${c.agent}`),
     [
+      "anthropic/claude-haiku-5-5@omp",
       "gpt-5.6-luna@pi",
       "gpt-5.6-luna@opencode",
       "gpt-5.6-luna@codex",
@@ -114,8 +123,30 @@ test("the ladders flatten model-outer, harness-inner, in the captain's order", (
       "grok-4.6@grok",
     ],
   );
-  assert.equal(flattenLadder(DEFAULT_LADDERS.synthesis)[0].model, "gpt-5.6-sol");
-  assert.equal(flattenLadder(DEFAULT_LADDERS.synthesis)[3].model, "claude-opus-5");
+  assert.deepEqual(flattenLadder(DEFAULT_LADDERS.synthesis)[0], { model: "anthropic/claude-opus-5-6", agent: "omp" });
+  assert.equal(flattenLadder(DEFAULT_LADDERS.synthesis)[1].model, "gpt-5.6-sol");
+  assert.equal(flattenLadder(DEFAULT_LADDERS.synthesis)[4].model, "claude-opus-5");
+});
+
+test("omp is the first pick when it serves the model, and is skipped by name when it does not", async () => {
+  const { resolver } = resolverWith({
+    "omp|anthropic/claude-haiku-5-5": {},
+    "omp|anthropic/claude-opus-5-6": "model-unavailable",
+    "pi|gpt-5.6-sol": {},
+  });
+  const analysis = await resolver.resolve("analysis");
+  assert.deepEqual([analysis.agent, analysis.model, analysis.effort], ["omp", "anthropic/claude-haiku-5-5", "medium"]);
+  const synthesis = await resolver.resolve("synthesis");
+  assert.equal(synthesis.agent, "pi");
+  assert.match(synthesis.reason, /omp\/anthropic\/claude-opus-5-6 \(model not available\)/);
+});
+
+test("a pinned omp without a model keeps the default model of each pass", async () => {
+  const config = loadConfig(tmpRepo({ analysis: { agent: "omp" }, synthesis: { agent: "omp" } }));
+  const { resolver, calls } = resolverWith({}, { config });
+  assert.equal((await resolver.resolve("analysis")).model, "anthropic/claude-haiku-5-5");
+  assert.equal((await resolver.resolve("synthesis")).model, "anthropic/claude-opus-5-6");
+  assert.deepEqual(calls, []);
 });
 
 test("ordered selection picks the first available+authed candidate per role", async () => {

@@ -1,5 +1,5 @@
 import { UserError, color, info, warn } from "./logger.js";
-import { DEFAULT_EFFORT, LEGACY_DEFAULT_AGENTS } from "./config.js";
+import { DEFAULT_EFFORT, LEGACY_DEFAULT_AGENTS, OMP_DEFAULT_MODELS } from "./config.js";
 import {
   AcpxError,
   SESSION_CREATE_TIMEOUT_MS,
@@ -9,7 +9,7 @@ import {
   probeSession,
 } from "./acpx.js";
 import { ambiguousModelDetail, providerAuthState, rankCollidingIds, readProviderAuthTypes } from "./provider-auth.js";
-import { runCapture } from "./subprocess.js";
+import { resolveOnPath, runCapture } from "./subprocess.js";
 
 /**
  * Ordered agent selection (the ordered-defaults design, section 8).
@@ -69,6 +69,7 @@ const LOGIN_HINTS = {
   grok: "grok login",
   opencode: "opencode auth login",
   pi: "pi login",
+  omp: "omp login",
 };
 
 /**
@@ -127,6 +128,10 @@ const NATIVE_PROBES = {
       };
     }
     return null;
+  },
+  async omp() {
+    if (process.platform !== "win32" && resolveOnPath("omp")) return null;
+    return { verdict: "unreachable", detail: "omp CLI not found on PATH, or not supported on this platform" };
   },
 };
 
@@ -406,7 +411,9 @@ export class AgentResolver {
   pinned(role) {
     const explicit = this.config[role];
     if (explicit.agent) {
-      return { agent: explicit.agent, model: explicit.model || null, pinned: true, reason: "configured" };
+      // omp's own default is one model for everything; a pinned omp keeps the per-pass defaults.
+      const model = explicit.model || (explicit.agent === "omp" ? OMP_DEFAULT_MODELS[role] : null);
+      return { agent: explicit.agent, model, pinned: true, reason: "configured" };
     }
     if (this.config.autoAgent === false) {
       return { agent: LEGACY_DEFAULT_AGENTS[role], model: null, pinned: true, reason: "--no-auto-agent" };

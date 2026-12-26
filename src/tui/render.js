@@ -29,6 +29,7 @@ const HARNESS_HUES = {
   claude: "peach",
   codex: "green",
   pi: "purple",
+  omp: "purple",
   opencode: "mint",
   grok: "magenta",
   cursor: "blue",

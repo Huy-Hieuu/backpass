@@ -305,7 +305,7 @@ async function analyzeOne({
 
   emitProgress("analyze:lane", {
     slot,
-    harness: transcript.harness,
+    harness: transcript.label || transcript.harness,
     id: transcript.nativeId,
     title: transcriptLabel(transcript),
     phase: "model",
@@ -570,7 +570,7 @@ export async function analyzeTranscripts({
 
     emitProgress("analyze:lane", {
       slot,
-      harness: transcript.harness,
+      harness: transcript.label || transcript.harness,
       id: transcript.nativeId,
       title: transcriptLabel(transcript),
       phase: "distill",

@@ -37,11 +37,11 @@ test("the defaults match the approved design", () => {
   assert.equal(config.autoAgent, true);
   assert.deepEqual(
     config.ladders.analysis.map((r) => r.model),
-    ["gpt-5.6-luna", "claude-sonnet-5", "grok-4.6"],
+    ["anthropic/claude-haiku-5-5", "gpt-5.6-luna", "claude-sonnet-5", "grok-4.6"],
   );
   assert.deepEqual(
     config.ladders.synthesis.map((r) => r.model),
-    ["gpt-5.6-sol", "claude-opus-5", "grok-4.6"],
+    ["anthropic/claude-opus-5-6", "gpt-5.6-sol", "claude-opus-5", "grok-4.6"],
   );
 });
 
@@ -58,7 +58,7 @@ test("a model without an agent is rejected rather than half-auto-picked", () => 
 test("ladders are user-editable and validated", () => {
   const config = loadConfig(tempRepo({ ladders: { analysis: [{ model: "gpt-5.5", agents: ["codex"] }] } }));
   assert.deepEqual(config.ladders.analysis, [{ model: "gpt-5.5", agents: ["codex"] }]);
-  assert.equal(config.ladders.synthesis.length, 3, "the other role keeps its default ladder");
+  assert.equal(config.ladders.synthesis.length, 4, "the other role keeps its default ladder");
   assert.throws(() => loadConfig(tempRepo({ ladders: { analysis: [] } })), UserError);
   assert.throws(() => loadConfig(tempRepo({ ladders: { synthesis: [{ model: "x" }] } })), UserError);
 });
@@ -182,7 +182,12 @@ test("--include-cursor-ide is the only way the deferred store is scanned", () =>
   assert.ok(config.discovery.harnesses.includes("cursor-ide"));
 });
 
-test("OMP discovery rejects non-boolean opt-ins rather than treating them as enabled", () => {
+test("OMP discovery is on by default and a config file turns it off", () => {
+  assert.equal(loadConfig(tempRepo()).discovery.includeOmp, true);
+  assert.equal(loadConfig(tempRepo({ discovery: { includeOmp: false } })).discovery.includeOmp, false);
+});
+
+test("OMP discovery rejects non-boolean values rather than treating them as enabled", () => {
   for (const includeOmp of ["true", 1, null, []]) {
     assert.throws(
       () => loadConfig(tempRepo({ discovery: { includeOmp } })),

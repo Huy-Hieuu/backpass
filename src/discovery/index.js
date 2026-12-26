@@ -82,7 +82,10 @@ export async function discoverTranscripts({
   let cacheDirty = false;
   const hosts = resolveHostList(config);
 
-  emitProgress("discover:start", { harnesses: selected.filter((h) => getAdapter(h)) });
+  const splitsOmp = (harness) => harness === "pi" && config.discovery.includeOmp;
+  emitProgress("discover:start", {
+    harnesses: selected.filter((h) => getAdapter(h)).flatMap((h) => (splitsOmp(h) ? [h, "omp"] : [h])),
+  });
 
   for (const harness of selected) {
     const adapter = getAdapter(harness);
@@ -91,7 +94,9 @@ export async function discoverTranscripts({
       continue;
     }
 
+    /** @type {HarnessStats} */
     const stats = { scanned: 0, matched: 0, cached: 0, skipped: 0, self: 0, error: null };
+    if (splitsOmp(harness)) stats.omp = { ...stats };
     perHarness[harness] = stats;
     emitProgress("discover:harness:start", { harness });
 
@@ -128,18 +133,23 @@ export async function discoverTranscripts({
       });
       transcripts.push(...unique);
       stats.matched = unique.length;
-      emitProgress("discover:harness:done", {
-        harness,
-        scanned: stats.scanned,
-        cached: stats.cached,
-        matched: stats.matched,
-        self: stats.self,
-        tiers: tierCounts(unique),
-      });
+      if (stats.omp) stats.omp.matched = unique.filter((t) => t.label === "omp").length;
+      for (const [label, row] of splitOmpStats(harness, stats)) {
+        emitProgress("discover:harness:done", {
+          harness: label,
+          scanned: row.scanned,
+          cached: row.cached,
+          matched: row.matched,
+          self: row.self,
+          tiers: tierCounts(unique.filter((t) => t.label === label)),
+        });
+      }
     } catch (err) {
       stats.error = err.message;
       warn(`${harness}: transcript store unreadable (${err.message}) - harness skipped`);
-      emitProgress("discover:harness:done", { harness, error: err.message });
+      for (const [label] of splitOmpStats(harness, stats)) {
+        emitProgress("discover:harness:done", { harness: label, error: err.message });
+      }
     }
   }
 
@@ -176,6 +186,30 @@ export async function discoverTranscripts({
     cutoffMs,
     remoteMasters,
   };
+}
+
+/**
+ * @typedef {{ scanned: number, matched: number, cached: number, skipped: number, self: number,
+ *   error: string | null }} StoreStats
+ * @typedef {StoreStats & { omp?: StoreStats }} HarnessStats
+ */
+
+/**
+ * The rows to show for one harness. `perHarness.pi` counts everything the pi adapter read,
+ * with the omp share under `omp`; a reader sees the two as separate rows.
+ *
+ * @param {string} harness
+ * @param {HarnessStats} stats
+ * @returns {[string, StoreStats][]}
+ */
+export function splitOmpStats(harness, { omp, ...stats }) {
+  if (!omp) return [[harness, stats]];
+  const rest = { ...stats };
+  for (const key of /** @type {const} */ (["scanned", "matched", "cached", "skipped", "self"])) rest[key] -= omp[key];
+  return [
+    [harness, rest],
+    ["omp", { ...omp, error: stats.error }],
+  ];
 }
 
 function hostSummary(result) {
@@ -373,7 +407,11 @@ function discoverFiles(
   const hasCacheDependency = typeof adapter.cacheDependency === "function";
   for (const candidate of candidates) {
     if (cutoffMs && candidate.mtimeMs < cutoffMs) continue;
-    stats.scanned += 1;
+    const count = (key) => {
+      stats[key] += 1;
+      if (candidate.omp && stats.omp) stats.omp[key] += 1;
+    };
+    count("scanned");
     // Large stores (codex holds 10k+ session files) get a live scan tick; the
     // classify loop is synchronous, so this is the only paint opportunity.
     if (stats.scanned % 25 === 0) {
@@ -399,7 +437,7 @@ function discoverFiles(
       (!hasCacheDependency || cached.cacheDependency === cacheDependency) &&
       hasInteractionSignals(cached.descriptor)
     ) {
-      stats.cached += 1;
+      count("cached");
       descriptor = cached.descriptor;
     } else {
       descriptor = adapter.classify(candidate, { repo, config, scanContext }) || null;
@@ -410,7 +448,7 @@ function discoverFiles(
     }
 
     if (!descriptor) {
-      stats.skipped += 1;
+      count("skipped");
       continue;
     }
 
@@ -420,19 +458,19 @@ function discoverFiles(
       gitRoot: descriptor.gitRoot,
     });
     if (!passesStrict(association, strict)) {
-      stats.skipped += 1;
+      count("skipped");
       continue;
     }
 
     const transcript = toTranscript(adapter, { ...candidate, ...descriptor }, association, descriptor.id);
     if (userFilter && !passesProjectFilter(transcript, config)) {
-      stats.skipped += 1;
+      count("skipped");
       continue;
     }
     // backpass's own acpx runs land in this store under this cwd; drop them here so
     // they never reach sampling or analysis (see ./self.js).
     if (isSelfSession(transcript, { stateDir })) {
-      stats.self += 1;
+      count("self");
       continue;
     }
     out.push(transcript);
@@ -444,6 +482,8 @@ function discoverFiles(
 function toTranscript(adapter, row, association, id, { host = null, remote = null } = {}) {
   const transcript = {
     harness: adapter.name,
+    /** The name to show: omp sessions come from the pi adapter and keep `harness: "pi"`. */
+    label: row.omp ? "omp" : adapter.name,
     id: `${adapter.name}-${id}`,
     nativeId: id,
     path: row.path,

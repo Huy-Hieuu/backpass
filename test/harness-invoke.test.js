@@ -29,6 +29,8 @@ const binDir = fs.mkdtempSync(path.join(os.tmpdir(), "backpass-harness-bin-"));
 const fakeAcpx = path.join(binDir, "acpx");
 const fakePi = path.join(binDir, "pi");
 const fakeGrok = path.join(binDir, "grok");
+const fakeOmp = path.join(binDir, "omp");
+const ompLog = path.join(binDir, "omp.log");
 const fakeCodex = path.join(binDir, "codex");
 const adapterModules = fs.mkdtempSync(path.join(os.tmpdir(), "backpass-codex-adapter-"));
 const adapterBin = path.join(adapterModules, ".bin");
@@ -80,6 +82,19 @@ process.exit(0);
 );
 fs.chmodSync(fakeGrok, 0o755);
 
+// Also records the config overlay, which is gone once the session is closed.
+fs.writeFileSync(
+  fakeOmp,
+  `#!${process.execPath}
+const fs = require("node:fs");
+const args = process.argv.slice(2);
+const config = fs.readFileSync(args[args.indexOf("--config") + 1], "utf8");
+fs.appendFileSync(process.env.FAKE_OMP_LOG, JSON.stringify({ args, config }) + "\\n");
+process.exit(0);
+`,
+);
+fs.chmodSync(fakeOmp, 0o755);
+
 const codexScript = `#!${process.execPath}
 const fs = require("node:fs");
 fs.appendFileSync(process.env.FAKE_CODEX_LOG, JSON.stringify(process.argv.slice(2)) + "\\n");
@@ -130,6 +145,13 @@ if (argv.includes("config") && argv.includes("show")) {
   process.exit(0);
 }
 if (argv.includes("set-mode")) process.exit(0);
+if (argv.includes("show")) {
+  const [model, thinking] = (process.env.FAKE_OMP_REPORTS || "").split(" ");
+  process.stdout.write(JSON.stringify({
+    acpx: { current_model_id: model, config_options: [{ id: "thinking", currentValue: thinking }] },
+  }) + "\\n");
+  process.exit(0);
+}
 if (argv.includes("status")) {
   process.stdout.write(JSON.stringify({
     availableModels: ["gpt-5.6-sol", "grok-4.6", "safe-model"],
@@ -199,6 +221,10 @@ function spawnOverriddenAgent() {
   spawnSync(parts[0], parts.slice(1), { stdio: "ignore", env: process.env });
 }
 if (argv.includes("sessions") && argv.includes("new")) {
+  if (process.env.FAKE_OMP_START_ERROR) {
+    process.stderr.write(process.env.FAKE_OMP_START_ERROR + "\\n");
+    process.exit(1);
+  }
   if (process.env.FAKE_SESSIONS_UNSUPPORTED === "1") {
     process.stderr.write("sessions unsupported\\n");
     process.exit(2);
@@ -222,6 +248,10 @@ if (argv.includes("--file")) {
     process.stderr.write("USAGE error: unknown option '-s'\\n");
     process.exit(2);
   }
+  if (process.env.FAKE_REPLY) {
+    process.stdout.write(process.env.FAKE_REPLY + "\\n");
+    process.exit(0);
+  }
   process.stdout.write('{"edits":[],"notes":[]}\\n');
   process.exit(0);
 }
@@ -238,6 +268,7 @@ delete process.env.CODEX_CONFIG;
 process.env.FAKE_ACPX_LOG = acpxLog;
 process.env.FAKE_PI_LOG = piLog;
 process.env.FAKE_GROK_LOG = grokLog;
+process.env.FAKE_OMP_LOG = ompLog;
 process.env.FAKE_CODEX_LOG = codexLog;
 process.env.FAKE_CODEX_ADAPTER_BIN = adapterBin;
 process.env.FAKE_HARNESS_SETTINGS = settingsPath;
@@ -246,13 +277,14 @@ fs.writeFileSync(piLog, "");
 fs.writeFileSync(grokLog, "");
 fs.writeFileSync(codexLog, "");
 
-const { execOneShot, openSession, sessionPrompt } = await import("../src/acpx.js");
+const { execOneShot, openSession, probeSession, sessionPrompt } = await import("../src/acpx.js");
 const { prepareHarnessInvocation } = await import("../src/harness-invoke.js");
 
 const promptFile = path.join(binDir, "prompt.md");
 fs.writeFileSync(promptFile, "<!-- backpass:self-session -->\nping\n");
 
 function resetLogsAndSettings() {
+  fs.writeFileSync(ompLog, "");
   fs.writeFileSync(settingsPath, ORIGINAL_SETTINGS);
   fs.writeFileSync(acpxLog, "");
   fs.writeFileSync(piLog, "");
@@ -1130,6 +1162,122 @@ test("the Backpass CLI keeps Pi synthesis overlays invocation-scoped", () => {
   );
   assert.equal(settingsBytes().compare(before), 0);
   assertBareDefaults(before);
+});
+
+const HAIKU = "anthropic/claude-haiku-5-5";
+
+/** Run `fn` with the fake acpx told what the omp session reports, or how omp fails. */
+async function withOmp(env, fn) {
+  resetLogsAndSettings();
+  Object.assign(process.env, env);
+  try {
+    return await fn();
+  } finally {
+    for (const key of Object.keys(env)) delete process.env[key];
+  }
+}
+
+const ompCall = (overrides = {}) =>
+  sessionPrompt({
+    agent: "omp",
+    model: HAIKU,
+    effort: "medium",
+    sessionName: "bp-omp",
+    promptFile,
+    cwd: workDir,
+    ...overrides,
+  });
+
+test("omp gets the model and effort as process arguments, read-only tools, and no fallback model", async () => {
+  await withOmp({ FAKE_OMP_REPORTS: `${HAIKU} medium` }, () => ompCall());
+  const [{ args, config }] = jsonl(ompLog);
+  const valueOf = (flag) => args[args.indexOf(flag) + 1];
+  assert.equal(valueOf("--mode"), "acp");
+  assert.equal(valueOf("--model"), HAIKU);
+  assert.equal(valueOf("--thinking"), "medium");
+  assert.ok(args.includes("--no-tools"));
+  assert.equal(valueOf("--tools"), "read,grep,glob");
+  assert.match(config, /modelFallback: false/);
+  assert.deepEqual(setCalls(acpxCalls()), []);
+});
+
+test("omp stops before any prompt when its session reports another model or effort", async () => {
+  for (const [reports, message] of [
+    ["anthropic/claude-other medium", /omp did not apply model=anthropic\/claude-haiku-5-5 \(session reports/],
+    [`${HAIKU} low`, /omp did not apply effort=medium \(session reports low\)/],
+    ["", /omp did not apply model=.* and effort=medium \(session reports nothing\)/],
+  ]) {
+    await withOmp({ FAKE_OMP_REPORTS: reports }, () => assert.rejects(() => ompCall(), { name: "UserError", message }));
+    const calls = acpxCalls();
+    assert.ok(!calls.some((c) => c.argv.includes("--file")), "no prompt was sent");
+    assert.ok(calls.some((c) => c.argv.includes("close")));
+  }
+});
+
+test("omp that refuses its arguments stops the call instead of falling back to exec", async () => {
+  const detail = 'Error: Invalid --thinking value: "bogus"';
+  await withOmp({ FAKE_OMP_START_ERROR: detail }, () =>
+    assert.rejects(() => ompCall({ effort: "bogus" }), {
+      name: "UserError",
+      message: /omp did not start with .*effort=bogus: .*Invalid --thinking value/,
+    }),
+  );
+  assert.ok(!acpxCalls().some((c) => c.argv.includes("exec")));
+});
+
+test("an omp probe keeps its session file out of the store discovery reads", async () => {
+  const probe = await withOmp({}, () => probeSession({ agent: "omp", sessionName: "bp-probe", cwd: workDir }));
+  assert.equal(probe.verdict, "ok");
+  const [{ args }] = jsonl(ompLog);
+  const dir = args[args.indexOf("--session-dir") + 1];
+  assert.ok(dir.startsWith(os.tmpdir()));
+  assert.equal(fs.existsSync(dir), false, "removed with the probe");
+});
+
+test("omp synthesis has no write tool: backpass writes the files it returns, inside the staging copy only", async () => {
+  const staging = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "backpass-omp-staging-")));
+  fs.writeFileSync(path.join(staging, "AGENTS.md"), "# Rules\r\n\r\n- Old rule.");
+  const reply = (text) =>
+    withOmp({ FAKE_OMP_REPORTS: `${HAIKU} medium`, FAKE_REPLY: text }, async () => {
+      const session = await openSession({
+        agent: "omp",
+        model: HAIKU,
+        effort: "medium",
+        sessionName: "bp-omp-edit",
+        cwd: staging,
+        writeAccess: true,
+      });
+      try {
+        return await session.prompt({ promptFile, approveAll: true });
+      } finally {
+        await session.close();
+      }
+    });
+  const block = (file, content) => `<backpass-file path="${file}">\n${content}\n</backpass-file>`;
+
+  const result = await reply(
+    `Changed two files.\n${block("AGENTS.md", "# Rules\n\n- New rule.")}\n${block(".agents/skills/a/SKILL.md", "body")}`,
+  );
+  assert.equal(result.text, "Changed two files.");
+  assert.equal(
+    fs.readFileSync(path.join(staging, "AGENTS.md"), "utf8"),
+    "# Rules\r\n\r\n- New rule.",
+    "line endings and a missing final newline are kept, so only the real change is measured",
+  );
+  assert.equal(fs.readFileSync(path.join(staging, ".agents/skills/a/SKILL.md"), "utf8"), "body\n");
+  assert.equal(jsonl(ompLog)[0].args[jsonl(ompLog)[0].args.indexOf("--tools") + 1], "read,grep,glob");
+  const sent = acpxCalls().find((c) => c.argv.includes("--file")).argv;
+  const sentText = fs.readFileSync(sent[sent.indexOf("--file") + 1], "utf8");
+  assert.ok(sentText.startsWith("<!-- backpass:self-session -->\n"));
+  assert.match(sentText, /<backpass-file path=/);
+
+  await assert.rejects(() => reply(block("../outside.md", "x")), /outside the staging copy/);
+  assert.equal(fs.existsSync(path.join(staging, "..", "outside.md")), false);
+  await assert.rejects(
+    () => reply(`${block("AGENTS.md", "half")}\n<backpass-file path="b.md">\ncut off`),
+    /incomplete <backpass-file> block/,
+  );
+  assert.match(fs.readFileSync(path.join(staging, "AGENTS.md"), "utf8"), /New rule/, "nothing was half-written");
 });
 
 test("an unsupported harness with a requested model stops instead of persisting", async () => {

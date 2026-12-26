@@ -1,4 +1,4 @@
-import { discoverTranscripts } from "../discovery/index.js";
+import { discoverTranscripts, splitOmpStats } from "../discovery/index.js";
 import { pruneHostCache } from "../discovery/cache.js";
 import { corpusMix, formatCorpusMix } from "../interaction.js";
 import { color, info, json, out } from "../logger.js";
@@ -76,7 +76,7 @@ async function cmdScanCore(ctx) {
   out("");
 
   const rows = [["HOST", "HARNESS", "SCANNED", "MATCHED", "SELF", "CACHED", "NOTE"]];
-  for (const [harness, stats] of Object.entries(perHarness)) {
+  for (const [harness, stats] of Object.entries(perHarness).flatMap(([h, s]) => splitOmpStats(h, s))) {
     rows.push([
       "local",
       harness,
@@ -138,7 +138,7 @@ async function cmdScanCore(ctx) {
       ctx.scope?.kind === "user"
         ? [
             t.host || "local",
-            t.harness,
+            t.label,
             t.nativeId.slice(0, 12),
             t.interaction,
             ago(t.mtimeMs),
@@ -148,7 +148,7 @@ async function cmdScanCore(ctx) {
           ]
         : [
             t.host || "local",
-            t.harness,
+            t.label,
             t.nativeId.slice(0, 12),
             t.interaction,
             ago(t.mtimeMs),
