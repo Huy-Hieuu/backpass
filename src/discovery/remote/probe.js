@@ -79,6 +79,7 @@ async function descriptorFrom(adapter, row, id) {
     self,
     descriptor: {
       harness: adapter.name,
+      omp: row.omp,
       kind: fetchKind(adapter),
       key: row.key ?? row.path,
       id,

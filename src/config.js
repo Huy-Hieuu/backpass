@@ -12,6 +12,9 @@ export const ALL_HARNESSES = ["claude", "codex", "pi", "opencode", "grok", "curs
 /** Cursor IDE is deferred to v1.1 and only ever runs behind --include-cursor-ide. */
 export const OPT_IN_HARNESSES = ["cursor-ide"];
 
+/** What each pass runs through omp, on the ladder or pinned without a model. */
+export const OMP_DEFAULT_MODELS = { analysis: "anthropic/claude-haiku-5-5", synthesis: "anthropic/claude-opus-5-6" };
+
 /**
  * The ordered candidate ladders behind the auto-pick (ordered-defaults design, section 8.2).
  * Each rung is one model id served by several harnesses in preference order; rungs are
@@ -26,11 +29,13 @@ export const OPT_IN_HARNESSES = ["cursor-ide"];
  */
 export const DEFAULT_LADDERS = {
   analysis: [
+    { model: OMP_DEFAULT_MODELS.analysis, agents: ["omp"] },
     { model: "gpt-5.6-luna", agents: ["pi", "opencode", "codex"] },
     { model: "claude-sonnet-5", agents: ["claude"] },
     { model: "grok-4.6", agents: ["pi", "opencode", "grok"] },
   ],
   synthesis: [
+    { model: OMP_DEFAULT_MODELS.synthesis, agents: ["omp"] },
     { model: "gpt-5.6-sol", agents: ["pi", "opencode", "codex"] },
     { model: "claude-opus-5", agents: ["claude"] },
     { model: "grok-4.6", agents: ["pi", "opencode", "grok"] },
@@ -120,8 +125,8 @@ export const DEFAULT_CONFIG = {
      * is refused by name. Absolute paths; `~` is expanded.
      */
     opencodeStores: [],
-    /** Include Oh My Pi's default session store in Pi discovery; opt-in only. */
-    includeOmp: false,
+    /** Include Oh My Pi's default session store in Pi discovery; `false` turns it off. */
+    includeOmp: true,
     minUserTurns: 2,
     includeCursorIde: false,
   },

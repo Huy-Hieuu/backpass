@@ -134,10 +134,10 @@ test("remote OMP subagents keep their parent's corroboration identity", async ()
   try {
     const disabled = await withRemoteEnv({ localHome: s.localHome, hosts: s.hosts }, () =>
       discoverProject(s.repoRoot, {
-        discovery: { hosts: ["mac-home"], harnesses: ["pi"], since: "all" },
+        discovery: { hosts: ["mac-home"], harnesses: ["pi"], since: "all", includeOmp: false },
       }),
     );
-    assert.deepEqual(disabled.transcripts, [], "the remote OMP store is opt-in too");
+    assert.deepEqual(disabled.transcripts, [], "includeOmp: false covers the remote OMP store too");
     result = await withRemoteEnv({ localHome: s.localHome, hosts: s.hosts }, () =>
       discoverProject(s.repoRoot, {
         discovery: { hosts: ["mac-home"], harnesses: ["pi"], since: "all", includeOmp: true },

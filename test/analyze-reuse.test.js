@@ -457,10 +457,11 @@ test("OMP analysis persists parent observer identity and fold restores it for le
 
   writeOmpTranscript(path.join(sessionRoot, `${parentName}.jsonl`), "parent-native");
   writeOmpTranscript(path.join(sessionRoot, parentName, "Subagent.jsonl"), "child-native");
+  fs.writeFileSync(path.join(dir, ".backpassrc.json"), JSON.stringify({ discovery: { includeOmp: false } }));
   const disabled = runAnalyze(dir, home);
   assert.equal(disabled.status, 0, disabled.output);
-  assert.equal(JSON.parse(disabled.stdout).transcripts, 0, "the default CLI run does not read OMP sessions");
-  fs.writeFileSync(path.join(dir, ".backpassrc.json"), JSON.stringify({ discovery: { includeOmp: true } }));
+  assert.equal(JSON.parse(disabled.stdout).transcripts, 0, "includeOmp: false keeps OMP sessions out");
+  fs.rmSync(path.join(dir, ".backpassrc.json"));
 
   const analyzed = runAnalyze(dir, home);
   assert.equal(analyzed.status, 0, analyzed.output);

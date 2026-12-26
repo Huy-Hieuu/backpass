@@ -53,6 +53,24 @@ AGENTS.md / CLAUDE.md + skills (the weights)
 
 One run is one bounded gradient step.
 
+## This fork
+
+This is [kunchenguid/backpass](https://github.com/kunchenguid/backpass) with support for [omp](https://omp.sh) (Oh My Pi).
+Everything else follows upstream.
+
+- omp sessions are read by default and listed as `omp`. Turn it off with `{ "discovery": { "includeOmp": false } }`.
+- omp can run both passes (`--analysis-agent omp`, `--synthesis-agent omp`) and is first in both default ladders: `anthropic/claude-haiku-5-5` for analysis, `anthropic/claude-opus-5-6` for synthesis.
+- backpass compares the model and effort the omp session reports with the ones it asked for, and stops when they differ.
+- omp gets read-only tools (`read`, `grep`, `glob`) in both passes. For synthesis it returns whole files as text and backpass writes them to the staging copy.
+
+Install it from GitHub; it takes the place of a `backpass` installed from npm:
+
+```sh
+npm install -g github:Huy-Hieuu/backpass
+```
+
+omp as a runner needs macOS or Linux, `omp` on your PATH, and a login (`omp login`).
+
 ## Quick Start
 
 ```sh
@@ -243,20 +261,20 @@ sessions under `~/.bb/pi-bridge-sessions/`. It also honors `PI_CODING_AGENT_DIR`
 set in backpass's environment. When roots overlap, backpass scans every applicable layout
 and reads each JSONL file once.
 
-OMP (Oh My Pi) collection is **off by default**. Set `discovery.includeOmp` to `true` in
-`.backpassrc.json` or your [personal config](#configuration) to also read
-`~/.omp/agent/sessions/` through the Pi adapter:
+OMP (Oh My Pi) collection is **on by default**: `~/.omp/agent/sessions/` is read through the
+Pi adapter and shown as `omp`. Set `discovery.includeOmp` to `false` in
+`.backpassrc.json` or your [personal config](#configuration) to leave it out:
 
 ```json
-{ "discovery": { "includeOmp": true } }
+{ "discovery": { "includeOmp": false } }
 ```
 
-Then run `backpass scan --harness pi` (or a normal `backpass` run). The setting also
-applies to configured SSH hosts. For `--scope user`, set it in `user.discovery` and
+`--harness pi` selects both Pi and OMP sessions. The setting also
+applies to configured SSH hosts, whose summary row counts OMP under `pi`. For `--scope user`,
 include `"pi"` in `user.discovery.harnesses`; user scope otherwise collects only Claude
-and Codex. Explicit Pi store environment overrides still work without this setting;
+and Codex. Explicit Pi store environment overrides still work with it off;
 it controls only the additional default OMP store, not the harness backpass invokes.
-Without it, nothing OMP-specific is read: Pi stores (including `PI_CODING_AGENT_DIR`
+With it off, nothing OMP-specific is read: Pi stores (including `PI_CODING_AGENT_DIR`
 and bridge directories) are listed one level deep and need a `session` header on line 1,
 exactly as before.
 
@@ -817,10 +835,10 @@ already have - and by default it works out which ones those are. Each pass has a
 ladder of candidates, and the first one that is installed, logged in, and serves the model
 wins:
 
-| pass      | effort | 1st                                    | 2nd                          | 3rd                               |
-| --------- | ------ | -------------------------------------- | ---------------------------- | --------------------------------- |
-| analysis  | medium | `gpt-5.6-luna` via pi, opencode, codex | `claude-sonnet-5` via claude | `grok-4.6` via pi, opencode, grok |
-| synthesis | high   | `gpt-5.6-sol` via pi, opencode, codex  | `claude-opus-5` via claude   | `grok-4.6` via pi, opencode, grok |
+| pass      | effort | 1st                                  | 2nd                                    | 3rd                          | 4th                               |
+| --------- | ------ | ------------------------------------ | -------------------------------------- | ---------------------------- | --------------------------------- |
+| analysis  | medium | `anthropic/claude-haiku-5-5` via omp | `gpt-5.6-luna` via pi, opencode, codex | `claude-sonnet-5` via claude | `grok-4.6` via pi, opencode, grok |
+| synthesis | high   | `anthropic/claude-opus-5-6` via omp  | `gpt-5.6-sol` via pi, opencode, codex  | `claude-opus-5` via claude   | `grok-4.6` via pi, opencode, grok |
 
 Each candidate is checked with a zero-token acpx probe (claude also uses `claude auth status`,
 because its adapter accepts sessions while logged out). Session creation may wait up to three
@@ -861,7 +879,7 @@ overrides are scoped to that Backpass invocation, so they never rewrite your har
 defaults. If an adapter has no proven overlay, backpass stops rather than pretending it
 applied. An effort of `off` omits the effort overlay for that pass on claude, codex and
 opencode, where off is not a level. Pi gets `--thinking off`, a real Pi level; grok gets
-`off` too and rejects it.
+`off` too and rejects it. omp gets it as a level, and backpass stops when the model has no such level.
 
 ### Configuration
 
@@ -886,11 +904,13 @@ CLI flags on top:
   "synthesis": { "agent": null, "model": null, "effort": null },
   "ladders": {
     "analysis": [
+      { "model": "anthropic/claude-haiku-5-5", "agents": ["omp"] },
       { "model": "gpt-5.6-luna", "agents": ["pi", "opencode", "codex"] },
       { "model": "claude-sonnet-5", "agents": ["claude"] },
       { "model": "grok-4.6", "agents": ["pi", "opencode", "grok"] }
     ],
     "synthesis": [
+      { "model": "anthropic/claude-opus-5-6", "agents": ["omp"] },
       { "model": "gpt-5.6-sol", "agents": ["pi", "opencode", "codex"] },
       { "model": "claude-opus-5", "agents": ["claude"] },
       { "model": "grok-4.6", "agents": ["pi", "opencode", "grok"] }
@@ -901,7 +921,7 @@ CLI flags on top:
     "since": "30d",
     "worktreeGlobs": [],
     "cloneRoots": [],
-    "includeOmp": false,
+    "includeOmp": true,
     "minUserTurns": 2
   },
   "jobs": 4

@@ -21,6 +21,9 @@ import { resolveOnPath } from "./subprocess.js";
  *   claude    acpx `--model` at `sessions new` (session/new `_meta`); ACP `set effort`
  *   codex     acpx `--model` at `sessions new`; ACP `set reasoning_effort`
  *   opencode  acpx `--model` at `sessions new`; ACP `set effort` (session-local variant)
+ *   omp       process argv via acpx `--agent` wrapper: `--model`, `--thinking`. omp takes an
+ *             unknown model or level without failing and runs another one, so the caller also
+ *             compares what the session reports (`expected`, `src/acpx.js`)
  *
  * Synthesis also requests `writeAccess`: native file-write / code-mode must be on for
  * this spawn, never by rewriting `~/.codex/config.toml` or other harness defaults.
@@ -30,6 +33,7 @@ import { resolveOnPath } from "./subprocess.js";
  *   pi        no extra flags (the adapter always exposes write/edit; modes are thinking)
  *   claude    acpx `--approve-all` on the prompt (client-side permission) is the contract
  *   opencode  no proven process overlay; `--approve-all` remains the client-side gate
+ *   omp       never gets a write tool; its edits come back as text (`src/file-blocks.js`)
  *
  * No overlay requested means no wrapper, no `--model`, no `set` - same spawn as before.
  * A requested overlay with no proven invocation-scoped mechanism throws rather than
@@ -48,16 +52,33 @@ const SESSION_LOCAL_EFFORT_KEYS = { codex: "reasoning_effort", claude: "effort",
  *   sessionModeRequired: boolean,
  *   acpxAgentCommand: string | null,
  *   requiredBuiltinAgent: string | null,
+ *   expected?: { model: string | null, effort: string | null },
+ *   fileBlocks?: boolean,
  *   notes: string[],
  *   dispose: () => void,
  * }} HarnessInvocation
  */
 
 /**
- * @param {{ agent: string, model?: string | null, effort?: string | null, writeAccess?: boolean }} options
+ * What every omp process gets. `--no-tools --tools` leaves only these built-ins: no edit,
+ * write, or shell tool, and no MCP server, extension, or custom tool.
+ */
+const OMP_FLAGS = [
+  ...["--mode", "acp", "--no-tools", "--tools", "read,grep,glob"],
+  ...["--no-skills", "--no-rules", "--no-context-files", "--no-title"],
+];
+
+/** The user's omp fallback chain could switch models in the middle of a pass. */
+const OMP_CONFIG_OVERLAY = "retry:\n  modelFallback: false\n";
+
+/**
+ * `probe` marks a session that never gets a prompt: omp files even those, so its session
+ * goes to a temporary directory instead of the store discovery reads.
+ *
+ * @param {{ agent: string, model?: string | null, effort?: string | null, writeAccess?: boolean, probe?: boolean }} options
  * @returns {HarnessInvocation}
  */
-export function prepareHarnessInvocation({ agent, model = null, effort = null, writeAccess = false }) {
+export function prepareHarnessInvocation({ agent, model = null, effort = null, writeAccess = false, probe = false }) {
   const notes = [];
   const cleanups = [];
   const dispose = () => {
@@ -74,7 +95,7 @@ export function prepareHarnessInvocation({ agent, model = null, effort = null, w
   const requestedEffort = typeof effort === "string" && effort.trim() ? effort.trim() : null;
   const overlay = Boolean(requestedModel || requestedEffort);
 
-  if (!overlay && !writeAccess) return baseInvocation({ notes, dispose });
+  if (!overlay && !writeAccess && agent !== "omp") return baseInvocation({ notes, dispose });
 
   try {
     let invocation;
@@ -84,6 +105,8 @@ export function prepareHarnessInvocation({ agent, model = null, effort = null, w
         : baseInvocation({ notes, dispose });
     } else if (agent === "grok") {
       invocation = grokInvocation({ requestedModel, requestedEffort, writeAccess, notes, cleanups, dispose });
+    } else if (agent === "omp") {
+      invocation = ompInvocation({ requestedModel, requestedEffort, writeAccess, probe, notes, cleanups, dispose });
     } else if (agent === "claude" || agent === "codex" || agent === "opencode") {
       invocation = {
         ...baseInvocation({ notes, dispose }),
@@ -94,7 +117,7 @@ export function prepareHarnessInvocation({ agent, model = null, effort = null, w
     } else if (overlay) {
       throw new UserError(
         `${agent} has no proven invocation-scoped way to apply ${describeOverride(requestedModel, requestedEffort)} without writing persistent harness defaults`,
-        "pin pi, claude, codex, grok, or opencode, or omit the model and effort override",
+        "pin pi, claude, codex, grok, opencode, or omp, or omit the model and effort override",
       );
     } else {
       invocation = baseInvocation({ notes, dispose });
@@ -195,6 +218,35 @@ function grokInvocation({ requestedModel, requestedEffort, writeAccess = false, 
     requiredBuiltinAgent: null,
     notes,
     dispose,
+  };
+}
+
+/** acpx has no built-in omp adapter, so omp always runs through `--agent`. */
+function ompInvocation({ requestedModel, requestedEffort, writeAccess, probe, notes, cleanups, dispose }) {
+  const real = process.platform === "win32" ? null : resolveOnPath("omp");
+  if (!real) {
+    throw new UserError(
+      process.platform === "win32"
+        ? "cannot run omp through acpx --agent on Windows"
+        : "cannot run omp because it was not found on PATH",
+      "install the omp CLI, or pin a different agent",
+    );
+  }
+  const scratch = fs.mkdtempSync(path.join(os.tmpdir(), "backpass-omp-"));
+  cleanups.push(() => fs.rmSync(scratch, { recursive: true, force: true }));
+  const overlay = path.join(scratch, "config.yml");
+  fs.writeFileSync(overlay, OMP_CONFIG_OVERLAY);
+  const extra = [...OMP_FLAGS, "--config", overlay];
+  if (probe) extra.push("--session-dir", scratch);
+  if (requestedModel) extra.push("--model", requestedModel);
+  if (requestedEffort) extra.push("--thinking", requestedEffort);
+  const { nodeCommand, dir } = writeArgvWrapper({ realCommand: real, extraArgs: extra, binName: "omp" });
+  cleanups.push(() => fs.rmSync(dir, { recursive: true, force: true }));
+  return {
+    ...baseInvocation({ notes, dispose }),
+    acpxAgentCommand: nodeCommand,
+    expected: { model: requestedModel, effort: requestedEffort },
+    fileBlocks: writeAccess,
   };
 }
 

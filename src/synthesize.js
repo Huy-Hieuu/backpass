@@ -153,7 +153,10 @@ export function renderRejections(rejections) {
 
 function harnessCountsOf(transcripts) {
   const counts = {};
-  for (const t of transcripts) counts[t.harness] = (counts[t.harness] || 0) + 1;
+  for (const t of transcripts) {
+    const name = t.label || t.harness;
+    counts[name] = (counts[name] || 0) + 1;
+  }
   return counts;
 }
 

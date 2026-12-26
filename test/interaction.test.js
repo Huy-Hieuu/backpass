@@ -269,7 +269,7 @@ test("scan prints the interactive/non-interactive mix through the CLI", () => {
   assert.match(human.stdout, /interactive 1 · non-interactive 2/);
 });
 
-test("scan --json on a plain Pi store ignores deeper files and carries no observer fields until includeOmp is set", () => {
+test("scan reads the OMP store by default, shows it as omp, and leaves it alone with includeOmp: false", () => {
   const repo = initRepo();
   const home = fs.mkdtempSync(path.join(os.tmpdir(), "backpass-pi-plain-home-"));
   const session = (id, title = false) =>
@@ -295,16 +295,19 @@ test("scan --json on a plain Pi store ignores deeper files and carries no observ
   write(path.join(ompDir, "omp-root.jsonl"), session("omp-root", true));
   write(path.join(ompDir, "omp-root", "Helper.jsonl"), session("omp-helper", true));
 
-  const scan = () => {
-    const result = spawnSync(process.execPath, [CLI, "scan", "--harness", "pi", "--since", "all", "--json"], {
+  const scanText = (...flags) => {
+    const result = spawnSync(process.execPath, [CLI, "scan", "--harness", "pi", "--since", "all", ...flags], {
       cwd: repo,
       env: { ...process.env, HOME: home, USERPROFILE: home, NO_COLOR: "1" },
       encoding: "utf8",
     });
     assert.equal(result.status, 0, result.stderr);
-    return JSON.parse(result.stdout);
+    return result.stdout;
   };
+  const scan = () => JSON.parse(scanText("--json"));
 
+  fs.writeFileSync(path.join(repo, ".backpassrc.json"), JSON.stringify({ discovery: { includeOmp: false } }));
+  assert.doesNotMatch(scanText(), /omp/);
   const plain = scan();
   assert.deepEqual(
     plain.transcripts.map((t) => [t.nativeId, t.interaction]),
@@ -318,7 +321,11 @@ test("scan --json on a plain Pi store ignores deeper files and carries no observ
     }
   }
 
-  fs.writeFileSync(path.join(repo, ".backpassrc.json"), JSON.stringify({ discovery: { includeOmp: true } }));
+  fs.rmSync(path.join(repo, ".backpassrc.json"));
+  const table = scanText();
+  assert.match(table, /^local +pi +2 +1 +0 /m, "the pi row counts only pi files");
+  assert.match(table, /^local +omp +2 +2 +0 /m, "omp has a row of its own");
+  assert.match(table, /^local +omp +omp-helper /m, "an omp session is listed as omp");
   const opted = scan();
   const byId = new Map(opted.transcripts.map((t) => [t.nativeId, t]));
   assert.deepEqual([...byId.keys()].sort(), ["omp-helper", "omp-root", "plain-root"]);

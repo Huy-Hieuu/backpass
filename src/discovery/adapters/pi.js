@@ -17,10 +17,10 @@ import {
 /**
  * Pi writes standalone sessions under
  * `~/.pi/agent/sessions/<escaped-cwd>/<ISO-ts>_<uuid>.jsonl`. omp (Oh My Pi) uses the
- * same JSONL shape under `~/.omp/agent/sessions/` (opt-in via `discovery.includeOmp`)
+ * same JSONL shape under `~/.omp/agent/sessions/` (unless `discovery.includeOmp` is false)
  * and honors `PI_CODING_AGENT_DIR`, but
  * prepends a fixed-width `{type:"title"}` record, so the `{type:"session", cwd, id}`
- * entry is line 2 there. Only the opt-in OMP store gets the title and nested handling
+ * entry is line 2 there. Only that OMP store gets the title and nested handling
  * below; every other store is read one level deep with a line-1 header, as before.
  * omp also writes subagent transcripts one level deeper, at
  * `<escaped-cwd>/<session-id>/<Name>.jsonl`, and their own subagents at
